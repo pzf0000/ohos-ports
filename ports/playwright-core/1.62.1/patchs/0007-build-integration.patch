@@ -95,66 +95,6 @@ index 2bef516..c54451e 100644
      filePath('packages/playwright-core/src/package.ts'),
      filePath('packages/playwright-core/src/tools/utils/socketConnection.ts'),
      filePath('packages/playwright-core/src/tools/utils/extension.ts'),
-@@ -911,8 +927,29 @@ const pkgSizePlugin = {
- // in other code paths (e.g. HtmlBuilder.build() reads lib/vite/htmlReport/
- // and lib/vite/traceViewer/), so we always keep the static build alongside
- // HMR. Recorder is not yet HMR'd.
--const webPackages = ['html-reporter', 'recorder', 'trace-viewer', 'dashboard'];
--for (const webPackage of webPackages) {
-+// The web packages ship with the `playwright` package, not with
-+// playwright-core. PW_OHOS_CORE_ONLY skips them: the ohos-ports build only
-+// packages playwright-core, and skipping also avoids the vite/rolldown
-+// native toolchain on openharmony.
-+if (!process.env.PW_OHOS_CORE_ONLY) {
-+  const webPackages = ['html-reporter', 'recorder', 'trace-viewer', 'dashboard'];
-+  for (const webPackage of webPackages) {
-+    steps.push(new ProgramStep({
-+      command: process.execPath,
-+      args: [
-+        VITE_BIN,
-+        'build',
-+        ...(watchMode ? ['--watch', '--minify=false'] : []),
-+        ...(withSourceMaps ? ['--sourcemap=inline'] : []),
-+        '--clearScreen=false',
-+      ],
-+      shell: false,
-+      cwd: path.join(__dirname, '..', '..', 'packages', webPackage),
-+      concurrent: true,
-+    }));
-+  }
-+
-+  // Build/watch extension
-   steps.push(new ProgramStep({
-     command: process.execPath,
-     args: [
-@@ -923,26 +960,11 @@ for (const webPackage of webPackages) {
-       '--clearScreen=false',
-     ],
-     shell: false,
--    cwd: path.join(__dirname, '..', '..', 'packages', webPackage),
-+    cwd: path.join(__dirname, '..', '..', 'packages', 'extension'),
-     concurrent: true,
-   }));
- }
- 
--// Build/watch extension
--steps.push(new ProgramStep({
--  command: process.execPath,
--  args: [
--    VITE_BIN,
--    'build',
--    ...(watchMode ? ['--watch', '--minify=false'] : []),
--    ...(withSourceMaps ? ['--sourcemap=inline'] : []),
--    '--clearScreen=false',
--  ],
--  shell: false,
--  cwd: path.join(__dirname, '..', '..', 'packages', 'extension'),
--  concurrent: true,
--}));
--
- // Generate CLI help.
- onChanges.push({
-   inputs: [
 @@ -1069,6 +1091,25 @@ copyFiles.push({
    to: 'packages/playwright-core/lib',
  });

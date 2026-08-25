@@ -156,7 +156,7 @@ index ba563a4..62755f7 100644
 +    // working frame sessions on ArkWeb, so an existing open page is reused.
 +    if (this._browser._isArkWeb) {
 +      for (const crPage of this._browser._crPages.values()) {
-+        if (crPage._browserContext === this && !crPage._page.isClosed())
++        if (crPage._browserContext === this && !crPage._page.isClosedOrClosingOrCrashed())
 +          return crPage._page;
 +      }
 +    }

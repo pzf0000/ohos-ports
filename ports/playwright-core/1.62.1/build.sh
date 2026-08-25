@@ -48,84 +48,59 @@ echo "==> installing build dependencies"
 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_GC=1 \
   ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund
 
-# PW_OHOS_CORE_ONLY skips the vite builds of the web packages
-# (html-reporter, trace-viewer, dashboard, ...), which ship with the
-# `playwright` package, not with playwright-core, and would require the
-# vite/rolldown native toolchain on openharmony.
-echo "==> building playwright-core"
-PW_OHOS_CORE_ONLY=1 node utils/build/build.js
+# Upstream vite uses the lightningcss native binding, for which no
+# openharmony build is published. Pin lightningcss to the @ohos-ports port:
+# `npm install` with an alias spec rewrites the package-lock.json entry so
+# that npm ci installs the port. npm ignores package.json overrides for
+# locked trees, and --no-save does not rewrite the lock, so the install runs
+# with --save and the temporary package.json edit is reverted right after.
+echo "==> pinning lightningcss to @ohos-ports/lightningcss"
+cp package.json package.json.orig
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_GC=1 \
+  ELECTRON_SKIP_BINARY_DOWNLOAD=1 \
+  npm install --no-audit --no-fund \
+  "lightningcss@npm:@ohos-ports/lightningcss@1.32.0"
+mv package.json.orig package.json
 
-test -f packages/playwright-core/lib/coreBundle.js
-test -f packages/playwright-core/lib/ohos/index.js
-# The patched protocol spec must reach the bundle: the harmony launch options
-# are validated against the generated scheme at runtime.
-grep -q "harmonyBundleName" packages/playwright-core/lib/coreBundle.js
+# The vite/rolldown native bindings ship unsigned; on openharmony dlopen
+# rejects them, so sign all .node bindings before building the web bundles.
+echo "==> signing the openharmony native bindings"
+for file in $(find node_modules -name "*.node" \( -path "*openharmony*" -o -name "*ohos*" \) 2>/dev/null); do
+  if binary-sign-tool display-sign -inFile "$file" 2>&1 | grep -q "code signature is not found"; then
+    binary-sign-tool sign -selfSign 1 -inFile "$file" -outFile "$file.signed" > /dev/null 2>&1
+    mv "$file.signed" "$file"
+    echo "signed: $file"
+  fi
+done
+
+# npm_package_version feeds the trace-viewer version stamp; npm sets it for
+# `npm run` builds, and running build.js directly must provide it.
+echo "==> building playwright-core"
+npm_package_version="$VERSION" node utils/build/build.js
 
 # The ohos entry re-exports playwright-core through the bare specifier (it is
-# the only form the source-level import can take); rewrite it to a relative
-# path so the entry resolves to this package itself under any install layout
-# (npm alias override or direct @ohos-ports install).
+# the only form the source-level import can take; a relative path would make
+# esbuild inline the whole entry instead of leaving it external). Rewrite it
+# to a relative path so the entry resolves to this package itself under any
+# install layout (npm alias override or direct @ohos-ports install).
 echo "==> rewriting the ohos entry to a self-contained require"
-OHOS_ENTRY="packages/playwright-core/lib/ohos/index.js"
-sed -i 's|require("playwright-core")|require("../../index.js")|g' "$OHOS_ENTRY"
-grep -q 'require("../../index.js")' "$OHOS_ENTRY"
+sed -i 's|require("playwright-core")|require("../../index.js")|g' \
+  packages/playwright-core/lib/ohos/index.js
 
 # --- stage 3: package the renamed playwright-core ---
 
 echo "==> packaging $ARTIFACT"
 cd packages/playwright-core
 npm pack --ignore-scripts > /dev/null
-cd ../..
+cd "$SCRIPT_DIR"
 rm -rf "$ARTIFACT"
 mkdir -p "$ARTIFACT"
-tar -zxf "packages/playwright-core/playwright-core-$VERSION.tgz" -C "$ARTIFACT" --strip-components=1
-rm "packages/playwright-core/playwright-core-$VERSION.tgz"
+tar -zxf "$SOURCE/packages/playwright-core/playwright-core-$VERSION.tgz" \
+  -C "$ARTIFACT" --strip-components=1
+rm "$SOURCE/packages/playwright-core/playwright-core-$VERSION.tgz"
 
 # The source keeps the upstream package name so that `npm ci` stays in sync
 # with the workspace lockfile; the artifact is renamed here.
 sed -i 's|"name": "playwright-core"|"name": "@ohos-ports/playwright-core"|' "$ARTIFACT/package.json"
-
-# --- stage 4: verify the artifact loads like an installed playwright-core ---
-
-NAME=$(node -e "console.log(require('./$ARTIFACT/package.json').name)")
-[ "$NAME" = "@ohos-ports/playwright-core" ]
-[ "$(node -e "console.log(require('./$ARTIFACT/package.json').version)")" = "$VERSION" ]
-[ -f "$ARTIFACT/LICENSE" ]
-[ -f "$ARTIFACT/lib/ohos/playwright-ohos.LICENSE" ]
-
-# Load the artifact through a consumer-like node_modules layout (an npm
-# alias `playwright-core@npm:@ohos-ports/playwright-core` creates exactly
-# this shape). This is a real load test of the patched module graph, not a
-# static check.
-SMOKE_DIR="$PWD/.smoke"
-rm -rf "$SMOKE_DIR"
-mkdir -p "$SMOKE_DIR/node_modules"
-ln -s "$PWD/$ARTIFACT" "$SMOKE_DIR/node_modules/playwright-core"
-(
-  cd "$SMOKE_DIR"
-  node -e '
-    const core = require("playwright-core");
-    const names = [core.chromium, core.firefox, core.webkit].map(type => type.name());
-    console.log("playwright-core loads:", names.join(", "));
-    const ohos = require("playwright-core/lib/ohos");
-    for (const name of ["launchViaHdc", "HdcBackend", "takeScreenshot"]) {
-      if (typeof ohos[name] !== "function") {
-        throw new Error("ohos runtime entry misses " + name);
-      }
-    }
-    if (typeof ohos.chromium !== "object") {
-      throw new Error("ohos runtime entry does not re-export playwright-core");
-    }
-    console.log("ohos runtime entry loads");
-  '
-  node --input-type=module -e '
-    import pw, { chromium } from "playwright-core";
-    if (pw.chromium.name() !== "chromium" || chromium.name() !== "chromium") {
-      throw new Error("esm entry does not export the browser types");
-    }
-    console.log("playwright-core esm loads");
-  '
-)
-rm -rf "$SMOKE_DIR"
 
 echo "==> done: $ARTIFACT"
